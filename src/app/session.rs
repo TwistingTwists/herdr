@@ -14,7 +14,15 @@ impl App {
     pub(super) fn schedule_session_save(&mut self) {
         if self.policy.persist_session {
             self.pane_exit_checkpoint_pending = false;
-            self.session_save_deadline = Some(Instant::now() + SESSION_SAVE_DEBOUNCE);
+            // Don't postpone a due save or a writer retry with later edits.
+            let now = Instant::now();
+            if self
+                .session_save_deadline
+                .is_some_and(|deadline| deadline <= now || self.session_save_thread.is_some())
+            {
+                return;
+            }
+            self.session_save_deadline = Some(now + SESSION_SAVE_DEBOUNCE);
         }
     }
 

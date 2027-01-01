@@ -174,6 +174,7 @@ pub(crate) struct ProcessBytesResult {
     pub clipboard_writes: Vec<Vec<u8>>,
     pub reported_cwd: Option<std::path::PathBuf>,
     pub terminal_responses: Vec<Bytes>,
+    pub program_resume_reports: Vec<Vec<u8>>,
     pub program_status_reports: Vec<Option<ProgramStatus>>,
 }
 
@@ -1445,6 +1446,7 @@ impl GhosttyPaneTerminal {
                 clipboard_writes: Vec::new(),
                 reported_cwd: None,
                 terminal_responses: Vec::new(),
+                program_resume_reports: Vec::new(),
                 program_status_reports: Vec::new(),
             };
         };
@@ -1474,7 +1476,10 @@ impl GhosttyPaneTerminal {
                 "agent OSC evidence observed"
             );
         }
-        let terminal_title_changed = core.agent_osc_state.observe(bytes);
+        let mut program_resume_reports = Vec::new();
+        let terminal_title_changed = core.agent_osc_state.observe_with_resume(bytes, |payload| {
+            program_resume_reports.push(payload.to_vec());
+        });
 
         core.kitty_keyboard.observe(bytes);
         let mut terminal_responses = Vec::new();
@@ -1579,6 +1584,7 @@ impl GhosttyPaneTerminal {
             clipboard_writes,
             reported_cwd,
             terminal_responses,
+            program_resume_reports,
             program_status_reports,
         }
     }

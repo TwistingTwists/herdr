@@ -10,8 +10,8 @@ Herdr uses several state paths for different situations.
 | Case | Processes keep running | Layout returns | Recent screen returns | Agent conversation resumes |
 | --- | --- | --- | --- | --- |
 | Detach and reattach | Yes | Yes | Yes, from the live terminal | Yes, because the process never stopped |
-| Server restart | No | Yes | Only with pane screen history | Only with native agent session restore |
-| Update without `--handoff` | Compatible servers keep running; restart-required servers may need stop/restart | Yes after restart | Only with pane screen history | Only with native agent session restore |
+| Server restart | No | Yes | Only with pane screen history | With native agent restore or OSC 7577 |
+| Update without `--handoff` | Compatible servers keep running; restart-required servers may need stop/restart | Yes after restart | Only with pane screen history | With native agent restore or OSC 7577 |
 | Update with `--handoff` | Best effort for supported running servers | Yes | Yes, from the live terminal if handoff succeeds | Yes, because the process keeps running if handoff succeeds |
 
 ## Live persistence
@@ -69,6 +69,14 @@ pane_history = true
 When enabled, Herdr stores saved pane history in `session-history.json` next to `session.json`. Treat the Herdr config/session directory like terminal history.
 
 History is replayed only when it matches the exact saved layout. History from a different layout, including after manual snapshot recovery, is ignored. Older history files without layout verification are also ignored; newly saved history can be replayed on the next restart.
+
+## Program resume with OSC 7577
+
+On macOS and Linux, programs that support the Rex Program Resume Protocol (OSC 7577) can tell Herdr how to reopen their session. For example, a launcher can restore the selected profile and conversation together. Its report takes precedence over the agent integration in that pane.
+
+Herdr gives each new PTY a fresh `OSC7577_TOKEN` when session restore is enabled and the server runs as an ordinary user. Programs should check for that variable, send an authenticated report when their session changes, and send `clear=1` on a normal quit. Keep secrets out of arguments. Herdr stores the command and working directory in the private session snapshot. The token stays out of the snapshot.
+
+After a server restart, Herdr starts the program directly with the server's environment. Shell aliases and functions are unavailable. Exiting the resumed program returns the pane to a shell. Each report is used once, so the program should report again after a restart. Set `[session] resume_agents_on_restore = false` to disable both restore paths.
 
 ## Native agent session restore
 

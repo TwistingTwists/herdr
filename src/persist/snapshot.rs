@@ -110,6 +110,8 @@ pub struct PaneSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_resume: Option<crate::program_resume::Command>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
 }
 
@@ -320,6 +322,30 @@ fn capture_workspace(
     }
 }
 
+fn capture_agent_session(
+    terminal: &crate::terminal::TerminalState,
+) -> Option<PaneAgentSessionSnapshot> {
+    if let Some(authority) = terminal.hook_authority.as_ref() {
+        if let Some(session_ref) = authority.session_ref.as_ref() {
+            return Some(PaneAgentSessionSnapshot {
+                source: authority.source.clone(),
+                agent: authority.agent_label.clone(),
+                kind: session_ref.kind,
+                value: session_ref.value.clone(),
+            });
+        }
+    }
+    terminal
+        .persisted_agent_session
+        .as_ref()
+        .map(|session| PaneAgentSessionSnapshot {
+            source: session.source.clone(),
+            agent: session.agent.clone(),
+            kind: session.session_ref.kind,
+            value: session.session_ref.value.clone(),
+        })
+}
+
 fn capture_tab(
     tab: &crate::workspace::Tab,
     terminals: &std::collections::HashMap<
@@ -332,8 +358,8 @@ fn capture_tab(
     for id in tab.panes.keys() {
         let terminal_id = tab.terminal_id(*id);
         let terminal = terminal_id.and_then(|id| terminals.get(id));
-        let cwd = terminal_id
-            .and_then(|id| terminal_runtimes.get(id))
+        let runtime = terminal_id.and_then(|id| terminal_runtimes.get(id));
+        let cwd = runtime
             .and_then(|runtime| runtime.cwd_for_persistence())
             .or_else(|| terminal.map(|terminal| terminal.cwd.clone()))
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
@@ -350,27 +376,7 @@ fn capture_tab(
             })
             .unwrap_or_default();
         let launch_argv = terminal.and_then(|terminal| terminal.launch_argv.clone());
-        let agent_session = terminal.and_then(|terminal| {
-            if let Some(authority) = terminal.hook_authority.as_ref() {
-                if let Some(session_ref) = authority.session_ref.as_ref() {
-                    return Some(PaneAgentSessionSnapshot {
-                        source: authority.source.clone(),
-                        agent: authority.agent_label.clone(),
-                        kind: session_ref.kind,
-                        value: session_ref.value.clone(),
-                    });
-                }
-            }
-            terminal
-                .persisted_agent_session
-                .as_ref()
-                .map(|session| PaneAgentSessionSnapshot {
-                    source: session.source.clone(),
-                    agent: session.agent.clone(),
-                    kind: session.session_ref.kind,
-                    value: session.session_ref.value.clone(),
-                })
-        });
+        let agent_session = terminal.and_then(capture_agent_session);
         let agent_resume = terminal
             .and_then(|terminal| terminal.reported_resume())
             .map(|resume| PaneAgentResumeSnapshot {
@@ -387,6 +393,7 @@ fn capture_tab(
                 managed_agent_kind,
                 agent_session,
                 agent_resume,
+                program_resume: runtime.and_then(|runtime| runtime.program_resume()),
                 launch_argv,
             },
         );
@@ -706,6 +713,7 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                program_resume: None,
                 launch_argv: None,
             },
         );
@@ -718,6 +726,7 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                program_resume: None,
                 launch_argv: None,
             },
         );
@@ -1404,6 +1413,7 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                program_resume: None,
                 launch_argv: None,
             },
         );
@@ -1418,6 +1428,7 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                program_resume: None,
                 launch_argv: None,
             },
         );

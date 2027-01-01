@@ -1490,6 +1490,7 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::ProgramResumeChanged => Vec::new(),
             AppEvent::ProgramStatusChanged {
                 pane_id,
                 status,

@@ -593,6 +593,10 @@ impl TerminalRuntime {
         self.0.cwd()
     }
 
+    pub(crate) fn program_resume(&self) -> Option<crate::program_resume::Command> {
+        self.0.program_resume()
+    }
+
     pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
         self.0.cwd_for_persistence()
     }

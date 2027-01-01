@@ -513,7 +513,16 @@ pub(super) struct ProgramStatusQuery {
 }
 
 impl AgentOscStateTracker {
-    pub(super) fn observe(&mut self, bytes: &[u8]) -> bool {
+    #[cfg(test)]
+    fn observe(&mut self, bytes: &[u8]) -> bool {
+        self.observe_with_resume(bytes, |_| {})
+    }
+
+    pub(super) fn observe_with_resume(
+        &mut self,
+        bytes: &[u8],
+        mut resume: impl FnMut(&[u8]),
+    ) -> bool {
         let (collector, latest_title, terminal_title, latest_progress) = (
             &mut self.collector,
             &mut self.latest_title,
@@ -537,6 +546,7 @@ impl AgentOscStateTracker {
                     *latest_progress =
                         Some(sanitize_agent_osc_string(payload, AGENT_OSC_MAX_CHARS));
                 }
+                b"7577" if payload != b"?" => resume(payload),
                 b"7501" if payload == b"?" => {
                     self.status_queries
                         .push(ProgramStatusQuery { end_offset, bel });
@@ -1071,6 +1081,29 @@ mod tests {
     // -----------------------------------------------------------------------
     // AgentOscStateTracker tests
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn program_resume_collects_complete_frames_without_changing_status() {
+        let input = b"\x1b]7577;?\x07\x1b]7577;first\x07\x1b]7577;second\x1b\\";
+        for split in 0..=input.len() {
+            let mut tracker = AgentOscStateTracker::default();
+            let mut reports = Vec::new();
+            for chunk in [&input[..split], &input[split..]] {
+                assert!(!tracker.observe_with_resume(chunk, |body| reports.push(body.to_vec())));
+            }
+            assert_eq!(reports, [b"first".to_vec(), b"second".to_vec()]);
+            assert!(tracker.take_status_reports().is_empty());
+            assert!(tracker.take_status_queries().is_empty());
+        }
+        let mut tracker = AgentOscStateTracker::default();
+        let mut reports = Vec::new();
+        let input = format!(
+            "\x1b]7577;{}\x07\x1b]7577;ok\x07\x1b]7577;truncated",
+            "a".repeat(4096)
+        );
+        tracker.observe_with_resume(input.as_bytes(), |body| reports.push(body.to_vec()));
+        assert_eq!(reports, [b"ok"]);
+    }
 
     #[test]
     fn agent_osc_osc0_title_with_bel() {

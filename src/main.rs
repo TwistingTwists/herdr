@@ -42,6 +42,7 @@ mod plugin_installations;
 mod plugin_paths;
 mod popup_size;
 mod product_announcements;
+mod program_resume;
 mod protocol;
 mod pty;
 mod raw_input;

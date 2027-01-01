@@ -90,6 +90,15 @@ impl App {
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        if matches!(ev, AppEvent::ProgramResumeChanged) {
+            // A crash can otherwise replay an old command after a clear or
+            // replacement. Queue a save for this loop, outside the PTY reader.
+            if self.policy.persist_session {
+                self.pane_exit_checkpoint_pending = false;
+                self.session_save_deadline = Some(Instant::now());
+            }
+            return Vec::new();
+        }
         let mut worktree_restore_failed = false;
         let ev = match ev {
             AppEvent::WorktreeRuntimeRestoreFailed {
