@@ -33,6 +33,8 @@ pub(crate) struct HandoffRuntimeState {
     pub program_status: Option<HandoffProgramStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_resume: Option<crate::program_resume::State>,
+    #[serde(default)]
+    pub respawn_shell_on_exit: bool,
 }
 
 #[cfg(unix)]
@@ -46,6 +48,11 @@ pub(crate) struct HandoffProgramStatus {
 
 #[cfg(unix)]
 impl HandoffRuntimeState {
+    pub fn capture_terminal(&mut self, terminal: &crate::terminal::TerminalState) {
+        self.agent_state = terminal.handoff_agent_state();
+        self.respawn_shell_on_exit = terminal.respawn_shell_on_exit;
+    }
+
     pub fn with_pane_id(mut self, pane_id: crate::layout::PaneId) -> Self {
         self.pane_id = pane_id.raw();
         self

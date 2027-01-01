@@ -2374,6 +2374,7 @@ impl PaneRuntime {
             agent_state: None,
             program_status: None,
             program_resume: self.program_resume.handoff(),
+            respawn_shell_on_exit: false,
         }
     }
 
@@ -2590,6 +2591,7 @@ impl PaneRuntime {
             terminal_title,
             initial_history_ansi,
             agent_state: _,
+            respawn_shell_on_exit: _,
             program_status,
             program_resume,
         } = state;

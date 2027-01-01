@@ -588,6 +588,10 @@ fn restore_tab(
         let imported_runtime = old_pane_id.and_then(|old_id| imported_panes.remove(&old_id));
         let was_imported = imported_runtime.is_some();
         #[cfg(unix)]
+        let handoff_respawn = imported_runtime
+            .as_ref()
+            .is_some_and(|r| r.state.respawn_shell_on_exit);
+        #[cfg(unix)]
         let handoff_agent_state = imported_runtime
             .as_ref()
             .and_then(|imported| imported.state.agent_state.clone());
@@ -728,6 +732,10 @@ fn restore_tab(
                     if let Some(argv) = saved_launch_argv {
                         terminal = terminal.with_launch_argv(argv).with_respawn_shell_on_exit();
                     }
+                }
+                #[cfg(unix)]
+                if handoff_respawn {
+                    terminal = terminal.with_respawn_shell_on_exit();
                 }
                 if let Some(label) = saved_label {
                     terminal.set_manual_label(label);
@@ -1992,7 +2000,9 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn live_handoff_preserves_hook_status_until_next_report() {
-        for state_before_handoff in [AgentState::Working, AgentState::Blocked] {
+        for (state_before_handoff, respawn) in
+            [(AgentState::Working, true), (AgentState::Blocked, false)]
+        {
             let (snapshot, _) = snapshot_with_saved_pane_history();
             let (events, _events_rx) = mpsc::channel(32);
             let (workspaces, mut terminals, runtimes) = restore(
@@ -2009,6 +2019,9 @@ mod tests {
                 Arc::new(RenderSignal::new()),
             );
             let terminal = terminals.values_mut().next().unwrap();
+            // A resumed program has no saved launch argv to reconstruct this policy from.
+            terminal.respawn_shell_on_exit = respawn;
+            assert!(terminal.launch_argv.is_none());
             terminal
                 .set_detected_agent_process_at(crate::detect::Agent::Pi, std::time::Instant::now());
             terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
@@ -2039,7 +2052,7 @@ mod tests {
                 .pause_handoff_reader(std::time::Duration::from_secs(2))
                 .unwrap();
             let mut state = runtime.handoff_runtime_state(pane_id.raw());
-            state.agent_state = terminals.values().next().unwrap().handoff_agent_state();
+            state.capture_terminal(terminals.values().next().unwrap());
             let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
             let mut imports = HashMap::from([(
                 pane_id.raw(),
@@ -2062,6 +2075,7 @@ mod tests {
             drop(restored_runtimes);
             drop(runtimes);
             let terminal = restored_terminals.values_mut().next().unwrap();
+            assert_eq!(terminal.respawn_shell_on_exit, respawn);
             assert_eq!(terminal.state, state_before_handoff);
             terminal.set_detected_state(Some(crate::detect::Agent::Pi), AgentState::Idle);
             assert_eq!(

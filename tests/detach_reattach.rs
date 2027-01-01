@@ -871,11 +871,20 @@ if [ "$#" -gt 0 ]; then
     exit
 fi
 encode() { printf %s "$1" | base64 | tr -d '\r\n'; }
-body="pid=$$:time=$(date +%s):argv=$(encode "$0"),$(encode 'two words'),$(encode "a'b"),$(encode '$(echo unexpected)'),:cwd=$(encode "$(dirname "$0")/saved directory")"
-mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; })
-printf '\033]7577;%s:mac=%s\033\\' "$body" "${mac%% *}"
+report() {
+    body="pid=$$:time=$(date +%s):$1"
+    mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; })
+    printf '\033]7577;%s:mac=%s\033\\' "$body" "${mac%% *}"
+}
+command="argv=$(encode "$0"),$(encode 'two words'),$(encode "a'b"),$(encode '$(echo unexpected)'),:cwd=$(encode "$(dirname "$0")/saved directory")"
+report "$command"
 echo RESUME_READY
-read -r line || :
+while read -r line; do
+    case "$line" in
+        clear) report clear=1 ;;
+        restore) report "$command" ;;
+    esac
+done
 "#).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     let start = || {
@@ -893,6 +902,19 @@ read -r line || :
         Duration::from_millis(25),
         || pane_read_recent_text(&socket, pane).contains("RESUME_READY")
     ));
+    // A crash skips the shutdown save. The command must already be on disk.
+    let wait_for_record = |present| {
+        assert!(wait_until(
+            Duration::from_secs(2),
+            Duration::from_millis(25),
+            || fs::read_to_string(&snapshot).is_ok_and(|s| s.contains("program_resume") == present)
+        ));
+    };
+    wait_for_record(true);
+    pane_send_text(&socket, pane, "clear\n");
+    wait_for_record(false);
+    pane_send_text(&socket, pane, "restore\n");
+    wait_for_record(true);
     drop(server);
     let saved = fs::read_to_string(&snapshot).unwrap();
     assert!(saved.contains("program_resume"));
@@ -909,9 +931,7 @@ read -r line || :
         fs::read_to_string(proof).unwrap(),
         "two words\na'b\n$(echo unexpected)\n\n"
     );
+    wait_for_record(false);
     drop(server);
-    assert!(!fs::read_to_string(snapshot)
-        .unwrap()
-        .contains("program_resume"));
     cleanup_test_base(&base);
 }
