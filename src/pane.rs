@@ -30,6 +30,7 @@ mod cursor;
 mod input;
 mod kitty_keyboard;
 mod osc;
+pub(crate) mod resume;
 mod state;
 mod terminal;
 mod xtgettcap;
@@ -1564,6 +1565,7 @@ pub struct PaneRuntime {
     child_pid: Arc<AtomicU32>,
     reported_cwd: Arc<Mutex<Option<std::path::PathBuf>>>,
     persistence_cwd: Mutex<Option<std::path::PathBuf>>,
+    program_resume: resume::Runtime,
     cwd_process_exited: Arc<AtomicBool>,
     child_wait_completed: Option<Arc<AtomicBool>>,
     kitty_keyboard_flags: Arc<AtomicU16>,
@@ -2371,6 +2373,7 @@ impl PaneRuntime {
             initial_history_ansi: None,
             agent_state: None,
             program_status: None,
+            program_resume: self.program_resume.handoff(),
         }
     }
 
@@ -2588,6 +2591,7 @@ impl PaneRuntime {
             initial_history_ansi,
             agent_state: _,
             program_status,
+            program_resume,
         } = state;
         let pane_id = PaneId::from_raw(pane_id);
         use std::os::fd::FromRawFd;
@@ -2620,6 +2624,7 @@ impl PaneRuntime {
         if let Some(ansi) = initial_history_ansi.as_deref() {
             pane_terminal.seed_history_ansi(ansi);
         }
+        let program_resume = resume::Runtime::import(program_resume, child_pid, &events);
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let child_pid = Arc::new(AtomicU32::new(child_pid));
@@ -2642,6 +2647,7 @@ impl PaneRuntime {
             let read_events = events.clone();
             let reported_cwd = reported_cwd.clone();
             let compression_wake = compression.notifier();
+            let program_resume = program_resume.clone();
             let rt = tokio::runtime::Handle::current();
             let delay_rt = rt.clone();
             let on_read = Box::new(move |bytes: &[u8]| {
@@ -2656,6 +2662,12 @@ impl PaneRuntime {
                 content_seq.fetch_add(1, Ordering::Release);
                 drop(_content_write_guard);
                 compression_wake.wake();
+                program_resume.observe(
+                    shell_pid,
+                    result.program_resume_reports,
+                    &read_events,
+                    &delay_rt,
+                );
                 terminal.queue_program_status_reports(result.program_status_reports);
                 publish_terminal_bells(pane_id, result.terminal_bells, &read_events);
                 observe_detection_content_change(bytes, &detection_content_seq);
@@ -2738,6 +2750,7 @@ impl PaneRuntime {
             child_pid,
             reported_cwd,
             persistence_cwd: Mutex::new(None),
+            program_resume,
             cwd_process_exited,
             child_wait_completed: None,
             kitty_keyboard_flags,
@@ -2766,7 +2779,7 @@ impl PaneRuntime {
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
-        cmd: CommandBuilder,
+        mut cmd: CommandBuilder,
         spawn_error_message: &'static str,
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
@@ -2790,6 +2803,7 @@ impl PaneRuntime {
         if let Some(ansi) = initial_state.history_ansi {
             pane_terminal.seed_history_ansi(ansi);
         }
+        let program_resume = resume::Runtime::prepare(&mut cmd);
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
@@ -2853,6 +2867,7 @@ impl PaneRuntime {
             let events = events.clone();
             let reported_cwd = reported_cwd.clone();
             let compression_wake = compression.notifier();
+            let program_resume = program_resume.clone();
             let rt = tokio::runtime::Handle::current();
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
@@ -2867,6 +2882,7 @@ impl PaneRuntime {
                 drop(_content_write_guard);
                 compression_wake.wake();
                 publish_terminal_bells(pane_id, result.terminal_bells, &events);
+                program_resume.observe(shell_pid, result.program_resume_reports, &events, &rt);
                 if agent_detection == AgentDetection::Enabled {
                     terminal.queue_program_status_reports(result.program_status_reports);
                     observe_detection_content_change(bytes, &detection_content_seq);
@@ -3365,6 +3381,7 @@ impl PaneRuntime {
             child_pid,
             reported_cwd,
             persistence_cwd: Mutex::new(None),
+            program_resume,
             cwd_process_exited: child_wait_completed.clone(),
             child_wait_completed: Some(child_wait_completed),
             kitty_keyboard_flags,
@@ -3911,6 +3928,10 @@ impl PaneRuntime {
         crate::platform::pane_process_cwd(pid)
     }
 
+    pub(crate) fn program_resume(&self) -> Option<crate::program_resume::Command> {
+        self.program_resume.command()
+    }
+
     pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
         let pid = self.child_pid.load(Ordering::Acquire);
         let exited = self.cwd_process_exited.load(Ordering::Acquire);
@@ -4166,6 +4187,7 @@ impl PaneRuntime {
                 child_pid: Arc::new(AtomicU32::new(0)),
                 reported_cwd: Arc::new(Mutex::new(None)),
                 persistence_cwd: Mutex::new(None),
+                program_resume: Default::default(),
                 cwd_process_exited: Arc::new(AtomicBool::new(false)),
                 child_wait_completed: None,
                 kitty_keyboard_flags: Arc::new(AtomicU16::new(0)),
@@ -5511,6 +5533,7 @@ mod tests {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
+            program_resume: Default::default(),
             pane_id,
             terminal,
             io: PaneRuntimeIo::TestChannel {
@@ -5551,6 +5574,7 @@ mod tests {
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
+            program_resume: Default::default(),
             pane_id,
             terminal,
             io: PaneRuntimeIo::TestChannel {

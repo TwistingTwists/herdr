@@ -101,6 +101,8 @@ pub enum AppEvent {
         process_exited: bool,
         observed_at: Instant,
     },
+    /// A live PTY updated its private OSC 7577 resume record.
+    ProgramResumeChanged,
     /// The pane program reported a root status or relinquished status authority.
     ProgramStatusChanged {
         pane_id: PaneId,

@@ -1490,6 +1490,10 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::ProgramResumeChanged => {
+                self.mark_session_dirty();
+                Vec::new()
+            }
             AppEvent::ProgramStatusChanged {
                 pane_id,
                 status,

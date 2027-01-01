@@ -53,7 +53,16 @@ fn save_json_to_path<T: serde::Serialize>(path: &Path, snapshot: &T) -> std::io:
     }
     let json = serde_json::to_string_pretty(snapshot)?;
     let tmp_path = target.with_extension("json.tmp");
-    let mut temporary = std::fs::File::create(&tmp_path)?;
+    // A resume command can contain private arguments. Create the temporary
+    // file with owner-only access, including after a crash left a stale file.
+    let mut temporary = match crate::platform::create_config_temporary(&tmp_path, true) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(&tmp_path)?;
+            crate::platform::create_config_temporary(&tmp_path, true)?
+        }
+        Ok(file) => file,
+        Err(err) => return Err(err),
+    };
     // A rename can survive a hard crash before unflushed file contents reach disk.
     let result = temporary
         .write_all(json.as_bytes())
@@ -91,9 +100,39 @@ pub fn clear_history() {
     }
 }
 
+// Consume commands before starting any program. A crash during startup must
+// not cause the same launch to repeat. Only a fresh report can re-arm it.
+fn take_program_resumes(path: &Path, snapshot: &mut SessionSnapshot, private: bool) {
+    let mut commands = Vec::new();
+    for (ws, workspace) in snapshot.workspaces.iter_mut().enumerate() {
+        for (tab, saved) in workspace.tabs.iter_mut().enumerate() {
+            for (&id, pane) in &mut saved.panes {
+                if let Some(command) = pane.program_resume.take() {
+                    commands.push((ws, tab, id, command));
+                }
+            }
+        }
+    }
+    if commands.is_empty() || !private {
+        return;
+    }
+    if let Err(error) = save_to_path(path, snapshot) {
+        warn!(%error, "cannot consume saved program commands, skipping program resume");
+        return;
+    }
+    for (ws, tab, id, command) in commands {
+        if let Some(pane) = snapshot.workspaces[ws].tabs[tab].panes.get_mut(&id) {
+            pane.program_resume = Some(command);
+        }
+    }
+}
+
 pub fn load() -> Option<SessionSnapshot> {
     let path = session_path();
-    let content = match std::fs::read_to_string(&path) {
+    let (content, private) = match std::fs::File::open(&path).and_then(|file| {
+        let private = crate::platform::program_resume::private_snapshot(&file);
+        std::io::read_to_string(file).map(|content| (content, private))
+    }) {
         Ok(content) => content,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             tracing::info!(
@@ -111,7 +150,10 @@ pub fn load() -> Option<SessionSnapshot> {
         }
     };
     match parse_snapshot(&content) {
-        Ok(snapshot) => Some(snapshot),
+        Ok(mut snapshot) => {
+            take_program_resumes(&path, &mut snapshot, private);
+            Some(snapshot)
+        }
         Err(err) => {
             if let Some(version) = snapshot_file_version(&content) {
                 if version > SNAPSHOT_VERSION {

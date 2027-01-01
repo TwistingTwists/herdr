@@ -518,8 +518,14 @@ fn restore_tab(
             .map(|p| p.cwd.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
 
-        let cwd = saved_cwd;
         let has_import = old_id.is_some_and(|old_id| imported_panes.contains_key(old_id));
+        // A wrapper knows its profile, arguments and directory better than
+        // the agent detected inside it. A live handoff already has the process.
+        let program = saved_pane
+            .and_then(|p| p.program_resume.as_ref())
+            .filter(|_| !has_import && runtime_context.resume_agents_on_restore);
+        let launch = program.filter(|cmd| cmd.can_restore(crate::platform::program_resume::user()));
+        let cwd = launch.and_then(|cmd| cmd.cwd.clone()).unwrap_or(saved_cwd);
         if !has_import && !cwd.is_dir() {
             let terminal = unavailable_restored_terminal(
                 saved_pane,
@@ -538,8 +544,9 @@ fn restore_tab(
             .and_then(|pane| pane.managed_agent_kind.as_deref())
             .and_then(crate::detect::parse_canonical_agent_label);
         let saved_launch_argv = saved_pane.and_then(|p| p.launch_argv.clone());
-        let saved_agent_session = saved_pane.and_then(|p| p.agent_session.as_ref());
-        let saved_agent_resume = saved_pane.and_then(saved_reported_resume);
+        let native = saved_pane.filter(|_| program.is_none());
+        let saved_agent_session = native.and_then(|p| p.agent_session.as_ref());
+        let saved_agent_resume = native.and_then(saved_reported_resume);
         let saved_history =
             old_id.and_then(|old_id| history.and_then(|history| history.panes.get(old_id)));
         let startup = {
@@ -635,7 +642,30 @@ fn restore_tab(
             continue;
         }
 
-        let runtime_result = {
+        // OSC 7577 arguments must never be typed into a shell. Run a single
+        // argv command, then return the pane to a shell when the program exits.
+        let resumed = launch.and_then(|cmd| {
+            TerminalRuntime::spawn_argv_command(
+                *id,
+                rows,
+                cols,
+                cwd.clone(),
+                &cmd.argv,
+                &launch_env,
+                crate::pane::AgentDetection::Enabled,
+                runtime_context.scrollback_limit_bytes,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                runtime_context.events.clone(),
+                runtime_context.render_notify.clone(),
+                runtime_context.render_dirty.clone(),
+            )
+            .ok()
+        });
+        let resumed_program = resumed.is_some();
+        let runtime_result = if let Some(runtime) = resumed {
+            Ok(runtime)
+        } else {
             #[cfg(unix)]
             if let Some(imported) = imported_runtime {
                 TerminalRuntime::from_handoff_fd(
@@ -692,7 +722,9 @@ fn restore_tab(
             Ok(runtime) => {
                 let terminal_id = TerminalId::alloc();
                 let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
-                if was_imported {
+                if resumed_program {
+                    terminal = terminal.with_respawn_shell_on_exit();
+                } else if was_imported {
                     if let Some(argv) = saved_launch_argv {
                         terminal = terminal.with_launch_argv(argv).with_respawn_shell_on_exit();
                     }
@@ -1562,6 +1594,7 @@ mod tests {
                                 value: "opencode-session".into(),
                             }),
                             agent_resume: None,
+                            program_resume: None,
                             launch_argv: None,
                         },
                     )]),
@@ -1644,6 +1677,7 @@ mod tests {
                                 managed_agent_kind: None,
                                 agent_session: None,
                                 agent_resume: None,
+                                program_resume: None,
                                 launch_argv: None,
                             },
                         ),
@@ -1656,6 +1690,7 @@ mod tests {
                                 managed_agent_kind: None,
                                 agent_session: None,
                                 agent_resume: None,
+                                program_resume: None,
                                 launch_argv: None,
                             },
                         ),
@@ -1710,6 +1745,7 @@ mod tests {
                     managed_agent_kind: None,
                     agent_session: None,
                     agent_resume: None,
+                    program_resume: None,
                     launch_argv: None,
                 },
             )
@@ -1726,6 +1762,7 @@ mod tests {
                 value: "codex-session".into(),
             }),
             agent_resume: None,
+            program_resume: None,
             launch_argv: None,
         };
         let snapshot = SessionSnapshot {
@@ -1878,6 +1915,7 @@ mod tests {
                                 value: "codex-session".into(),
                             }),
                             agent_resume: None,
+                            program_resume: None,
                             launch_argv: None,
                         },
                     )]),
@@ -2184,6 +2222,7 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                program_resume: None,
                 launch_argv: None,
             },
         );

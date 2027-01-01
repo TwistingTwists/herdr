@@ -834,3 +834,84 @@ fn output_accumulated_while_detached_visible_on_reattach() {
 
     cleanup_spawned_herdr(spawned, base);
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn program_resume_restores_literal_arguments_in_reported_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Elevated servers deliberately do not offer program resume.
+    }
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    fs::create_dir(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    let config = base.join("config");
+    let runtime = base.join("runtime");
+    let socket = runtime.join("herdr.sock");
+    let client = runtime.join("herdr-client.sock");
+    let snapshot = config
+        .join(if cfg!(debug_assertions) {
+            "herdr-dev"
+        } else {
+            "herdr"
+        })
+        .join("session.json");
+    let script = base.join("fixture");
+    let cwd = base.join("saved directory");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(&script, r#"#!/bin/sh
+set -eu
+test -n "$OSC7577_TOKEN"
+if [ "$#" -gt 0 ]; then
+    printf '%s\n' "$@" > proof.tmp
+    mv proof.tmp proof
+    read -r line || :
+    exit
+fi
+encode() { printf %s "$1" | base64 | tr -d '\r\n'; }
+body="pid=$$:time=$(date +%s):argv=$(encode "$0"),$(encode 'two words'),$(encode "a'b"),$(encode '$(echo unexpected)'),:cwd=$(encode "$(dirname "$0")/saved directory")"
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; })
+printf '\033]7577;%s:mac=%s\033\\' "$body" "${mac%% *}"
+echo RESUME_READY
+read -r line || :
+"#).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let start = || {
+        let server = spawn_server(&config, &runtime, &socket, &client);
+        wait_for_socket(&socket, Duration::from_secs(10));
+        assert!(ping_socket(&socket).contains("pong"));
+        server
+    };
+    let server = start();
+    let created = workspace_create(&socket, "program-resume");
+    let pane = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    pane_send_text(&socket, pane, &format!("{}\n", script.display()));
+    assert!(wait_until(
+        Duration::from_secs(5),
+        Duration::from_millis(25),
+        || pane_read_recent_text(&socket, pane).contains("RESUME_READY")
+    ));
+    drop(server);
+    let saved = fs::read_to_string(&snapshot).unwrap();
+    assert!(saved.contains("program_resume"));
+    assert!(!saved.contains("token"));
+    assert_eq!(
+        fs::metadata(&snapshot).unwrap().permissions().mode() & 0o077,
+        0
+    );
+
+    let server = start();
+    let proof = cwd.join("proof");
+    support::wait_for_file(&proof, Duration::from_secs(5));
+    assert_eq!(
+        fs::read_to_string(proof).unwrap(),
+        "two words\na'b\n$(echo unexpected)\n\n"
+    );
+    drop(server);
+    assert!(!fs::read_to_string(snapshot)
+        .unwrap()
+        .contains("program_resume"));
+    cleanup_test_base(&base);
+}

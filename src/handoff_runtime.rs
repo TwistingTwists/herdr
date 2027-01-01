@@ -31,6 +31,8 @@ pub(crate) struct HandoffRuntimeState {
     pub agent_state: Option<crate::terminal::state::HandoffAgentState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<HandoffProgramStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_resume: Option<crate::program_resume::State>,
 }
 
 #[cfg(unix)]
